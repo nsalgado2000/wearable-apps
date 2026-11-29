@@ -1,7 +1,11 @@
-# Wearable Apps — apps para a Mi Band 10
+<p align="center"><img src="docs/logo.svg" width="96" alt=""></p>
+
+<h1 align="center">Wearable Apps</h1>
+
+<p align="center">Apps Vela (<code>.rpk</code>) para a Mi Band 10 · <a href="https://wearable-apps.nsalgado.com.br">wearable-apps.nsalgado.com.br</a></p>
 
 Apps Vela (`.rpk`) para a Mi Band 10, ligados ao celular pelo
-[Gadgetbridge Wearable Apps](https://github.com/nsalgado2000/gadgetbridge-wearable-apps).
+[Wearable Apps](https://github.com/nsalgado2000/gadgetbridge-wearable-apps).
 
 | App | Pasta | O que faz |
 |---|---|---|
@@ -17,7 +21,7 @@ Apps Vela (`.rpk`) para a Mi Band 10, ligados ao celular pelo
 ---
 
 Vela apps for the Mi Band 10 (WhatsApp replies, medicine reminders, workouts and diet), connected to the
-phone through [Gadgetbridge Wearable Apps](https://github.com/nsalgado2000/gadgetbridge-wearable-apps).
+phone through [Wearable Apps](https://github.com/nsalgado2000/gadgetbridge-wearable-apps).
 Downloads and install guide: https://wearable-apps.nsalgado.com.br
 
 Projeto independente, sem afiliação com a Xiaomi nem com o Gadgetbridge.
