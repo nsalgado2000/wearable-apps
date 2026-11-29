@@ -6,7 +6,7 @@ Tudo aqui foi testado na pulseira; os erros que custaram tempo estão em **Armad
 ## Como funciona
 
 ```
-Pulseira (app .rpk, JS)  ⇄  Bluetooth  ⇄  Gadgetbridge Band 10 (repo gadgetbridge-miband10)  ⇄  Android
+Pulseira (app .rpk, JS)  ⇄  Bluetooth  ⇄  Gadgetbridge Wearable Apps (repo gadgetbridge-wearable-apps)  ⇄  Android
 ```
 
 - O Mi Fitness global **bloqueia** apps de terceiros na Band 10 (`Feature.THIRD_PARTY_APP` desligada).
@@ -56,20 +56,22 @@ Código: `XiaomiRpkService.java` (ponte), `XiaomiMedsBridge.java` (Remédios),
    (`treino_slots`), controlados no `DeviceSpecificSettingsFragment`.
 6. Para o celular mudar algo na pulseira na hora: escute a pref com `OnSharedPreferenceChangeListener`
    e mande o estado de novo.
-7. Build: `./gradlew -Porg.gradle.java.installations.paths=$HOME/.gradle/jdks/jdk-21.0.13+9 assembleMainlineDebug`
-   (precisa de JDK 21 e do SDK 37). Instalar: `adb install -r app/build/outputs/apk/mainline/debug/app-mainline-debug.apk`.
+7. Build: `./gradlew assembleWearableappsDebug` (precisa de JDK 21 e do SDK 37; se o Gradle não achar o JDK,
+   passe `-Porg.gradle.java.installations.paths=<pasta do JDK 21>`).
+   Instalar: `adb install -r app/build/outputs/apk/wearableapps/debug/app-wearableapps-debug.apk`.
    Reinstalar não apaga dados. Depois de instalar, refaça
-   `adb shell dumpsys deviceidle whitelist +nodomain.freeyourgadget.gadgetbridge`.
+   `adb shell dumpsys deviceidle whitelist +nodomain.freeyourgadget.gadgetbridge.wearableapps`.
 
 ## Instalar o app na pulseira
 
-O celular precisa estar **desbloqueado**.
+Sem computador: abra o `.rpk` no celular com o Gadgetbridge Wearable Apps ("Abrir com" ou "Compartilhar")
+e toque em Instalar. Pelo `adb`, durante o desenvolvimento (o celular precisa estar **desbloqueado**):
 
 ```sh
-D=/sdcard/Android/data/nodomain.freeyourgadget.gadgetbridge/files
+D=/sdcard/Android/data/nodomain.freeyourgadget.gadgetbridge.wearableapps/files
 adb shell svc power stayon usb                 # só durante a instalação
 adb push dist/<app>.rpk $D/app.rpk
-adb shell am start -S -n nodomain.freeyourgadget.gadgetbridge/.activities.install.FileInstallerActivity \
+adb shell am start -S -n nodomain.freeyourgadget.gadgetbridge.wearableapps/nodomain.freeyourgadget.gadgetbridge.activities.install.FileInstallerActivity \
   -a android.intent.action.VIEW -d file://$D/app.rpk
 # tocar em "Instalar" (ou: adb shell input tap 600 927)
 adb shell svc power stayon false               # IMPORTANTE: tela acesa bloqueia as notificações do GB
@@ -97,7 +99,6 @@ Tela 212×520, formato pílula, OLED. Não é web em miniatura.
   sobreposto por um `div` absoluto com o texto.
 - Vibração forte = várias seguidas: `buzz(4)` (4× `mode: 'long'` a cada 900ms).
 - Ícones de status: PNG pequenos em `src/common/` (ver `remedios/src/common`). **Nunca emoji.**
-- A skill `vela-android-native-ui` (em `~/.claude/skills`) tem mais regras de layout Vela.
 
 ## Armadilhas (já custaram tempo)
 
@@ -108,7 +109,7 @@ Tela 212×520, formato pílula, OLED. Não é web em miniatura.
 - **App pausa com a tela apagada.** Contadores não podem decrementar a cada segundo: guarde o horário
   de término e calcule (`restEndsAt`). Avisos com hora certa ficam no celular (`AlarmManager` / `Handler`),
   que abre o app (subtipo 4).
-- **Teclado na tela** (componente NEORUAA) travou a pulseira — código guardado no branch `keyboard`.
+- **Teclado na tela** (componente NEORUAA) travou a pulseira; a ideia foi abandonada.
 - **Widgets e "Exibir itens"** não aceitam apps de terceiros na Band 10.
 - **O Gadgetbridge não tira print** da Band 10. Para ver a tela: foto com o celular.
 - **Tela do celular acesa** = Gadgetbridge não manda notificações. Sempre volte o `stayon` para `false`.
