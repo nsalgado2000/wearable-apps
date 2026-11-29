@@ -1,0 +1,580 @@
+<template>
+  <div class="{{ current ? 'page-free' : 'page' }}" @swipe="onRootSwipe">
+    <!-- Conversas -->
+    <list class="list" bounces="true" if="{{ !current }}">
+      <list-item type="header" class="header">
+        <text class="eyebrow">WhatsApp</text>
+        <text class="status">{{ status || (chats.length === 0 ? 'Nenhuma conversa ainda' : '') }}</text>
+      </list-item>
+      <list-item type="chat" class="row" for="{{ chats }}" @click="openChat($item)">
+        <div class="row-head">
+          <text class="avatar" style="background-color: {{ $item.color }};">{{ $item.initial }}</text>
+          <div class="row-title">
+            <text class="row-name">{{ $item.name }}</text>
+            <text class="row-time">{{ $item.ago }}</text>
+          </div>
+          <text class="badge" if="{{ $item.unread > 0 }}">{{ $item.unread }}</text>
+        </div>
+        <text class="row-preview">{{ $item.text }}</text>
+      </list-item>
+      <list-item type="action" class="action" @click="sync">
+        <text class="action-label">Atualizar</text>
+      </list-item>
+      <list-item type="action" class="action" @click="clearHistory">
+        <text class="action-label danger-label">{{ confirmClear ? 'Confirmar' : 'Limpar tudo' }}</text>
+      </list-item>
+      <list-item type="footer" class="footer-item">
+        <text class="footer">{{ storageInfo }}</text>
+      </list-item>
+      <list-item type="tail" class="tail"></list-item>
+    </list>
+
+    <!-- Uma conversa: a página inteira rola (a pulseira não desenhava textos dentro de <scroll>) -->
+    <div class="chat" if="{{ current }}">
+        <text class="avatar avatar-big" style="background-color: {{ current.color }};">{{ current.initial }}</text>
+        <text class="chat-title">{{ current.name }}</text>
+        <text class="empty" if="{{ history.length === 0 }}">Carregando...</text>
+        <div class="bubble {{ $item.me ? 'mine' : 'theirs' }}" for="history">
+          <text class="bubble-meta">{{ $item.me ? 'Você' : current.name }}{{ $item.hm ? ' · ' + $item.hm : '' }}</text>
+          <text class="bubble-text">{{ $item.t }}</text>
+        </div>
+        <text class="status" if="{{ status }}">{{ status }}</text>
+        <div class="pill undo" if="{{ pending }}" @click="undo">
+          <text class="pill-label dark-label">Desfazer ({{ countdown }})</text>
+        </div>
+        <div class="pill suggestion" for="suggestions" @click="reply($item)">
+          <text class="pill-label dark-label">{{ $item }}</text>
+        </div>
+        <div class="pill" for="replies" @click="reply($item)">
+          <text class="pill-label">{{ $item }}</text>
+        </div>
+        <div class="pill" @click="sendLocation">
+          <text class="pill-label subtle-label">Enviar localização</text>
+        </div>
+        <div class="tail"></div>
+    </div>
+  </div>
+</template>
+
+<script>
+import interconnect from '@system.interconnect'
+import vibrator from '@system.vibrator'
+import storage from '@system.storage'
+import device from '@system.device'
+import router from '@system.router'
+
+// "Livre: 12,3 MB de 64 MB"; empty if the watch does not report storage
+function loadStorage(callback) {
+  const mb = (bytes) => (bytes / (1024 * 1024)).toFixed(1).replace('.', ',')
+  if (typeof device.getAvailableStorage !== 'function') {
+    callback('')
+    return
+  }
+  device.getAvailableStorage({
+    success: (free) => {
+      device.getTotalStorage({
+        success: () => callback(Math.round(free.availableStorage / (1024 * 1024)) + ' MB livres'),
+        fail: () => callback(Math.round(free.availableStorage / (1024 * 1024)) + ' MB livres')
+      })
+    },
+    fail: () => callback('')
+  })
+}
+
+const REPLIES = [
+  'Já te respondo, não estou com o celular. Tô respondendo do relógio',
+  'Ok',
+  'Tô dirigindo',
+  'Pode me ligar?',
+  'Chego já',
+  'Valeu!'
+]
+
+// Suggestions shown above the regular replies, based on the last message received
+const CONTEXT_RULES = [
+  { match: /\?/, replies: ['Sim', 'Não', 'Depois vejo'] },
+  { match: /onde|cad[eê]|chega|demora/i, replies: ['Tô a caminho', 'Chego em 10 min'] },
+  { match: /liga|ligação|ligar/i, replies: ['Já te ligo', 'Agora não posso falar'] },
+  { match: /obrigad|valeu/i, replies: ['De nada!'] },
+  { match: /bom dia|boa tarde|boa noite/i, replies: ['Igualmente!'] }
+]
+
+function pad(n) {
+  return n < 10 ? '0' + n : '' + n
+}
+
+// "14:32" for a message timestamp
+function hourMinute(ts) {
+  if (!ts) {
+    return ''
+  }
+  const d = new Date(ts)
+  return pad(d.getHours()) + ':' + pad(d.getMinutes())
+}
+
+// "agora", "há 5 min", "há 2 h", or the time for older messages
+function timeAgo(ts) {
+  if (!ts) {
+    return ''
+  }
+  const minutes = Math.floor((Date.now() - ts) / 60000)
+  if (minutes < 1) {
+    return 'agora'
+  }
+  if (minutes < 60) {
+    return 'há ' + minutes + ' min'
+  }
+  if (minutes < 24 * 60) {
+    return 'há ' + Math.floor(minutes / 60) + ' h'
+  }
+  const d = new Date(ts)
+  return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + ' ' + hourMinute(ts)
+}
+
+// WhatsApp-like avatar colors, picked from the name so each contact keeps its color
+const AVATAR_COLORS = ['#25d366', '#0a84ff', '#ff9f0a', '#bf5af2', '#ff375f', '#64d2ff', '#ffd60a', '#ac8e68']
+
+function avatarFor(name) {
+  let hash = 0
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) % 1000003
+  }
+  const letter = (name.replace(/[^A-Za-zÀ-ÿ0-9]/g, '')[0] || '?').toUpperCase()
+  return { initial: letter, color: AVATAR_COLORS[hash % AVATAR_COLORS.length] }
+}
+
+function suggestionsFor(text) {
+  const result = []
+  CONTEXT_RULES.forEach((rule) => {
+    if (rule.match.test(text)) {
+      rule.replies.forEach((r) => {
+        if (result.indexOf(r) === -1) {
+          result.push(r)
+        }
+      })
+    }
+  })
+  return result
+}
+
+export default {
+  data: {
+    suggestions: [],
+    storageInfo: '',
+    pending: null,
+    countdown: 0,
+    status: 'Conectando...',
+    chats: [],
+    current: null,
+    history: [],
+    replies: REPLIES,
+    confirmClear: false
+  },
+
+  onInit() {
+    try {
+      loadStorage((info) => {
+        this.storageInfo = info
+      })
+    } catch (e) {
+      this.storageInfo = ''
+    }
+    // replies edited on the phone are cached, so they show up before the phone answers
+    storage.get({
+      key: 'replies',
+      success: (value) => {
+        if (value) {
+          this.replies = JSON.parse(value)
+        }
+      }
+    })
+
+    this.conn = interconnect.instance()
+    this.conn.onopen = () => {
+      this.status = 'Conectado'
+      this.sync()
+    }
+    this.conn.onclose = () => {
+      this.status = 'Desconectado'
+    }
+    this.conn.onerror = (err) => {
+      this.status = err.code === 1006 ? 'Sem conexão' : 'Erro ' + err.code
+    }
+    this.conn.onmessage = (res) => this.handleMessage(res.data)
+    // The connection may already be open when the page starts
+    this.conn.getReadyState({
+      success: (res) => {
+        if (res.status === 1) {
+          this.status = 'Conectado'
+          this.sync()
+        }
+      }
+    })
+  },
+
+  // system back gesture on the root: leave the conversation first, then the app
+  onRootSwipe(e) {
+    if (!e || e.direction !== 'right') {
+      return
+    }
+    if (this.current) {
+      this.closeChat()
+      this.leftChatAt = Date.now()
+    } else {
+      router.back()
+    }
+  },
+
+  // the platform may also send a back press for the same gesture
+  onBackPress() {
+    if (this.current) {
+      this.closeChat()
+      this.leftChatAt = Date.now()
+      return true
+    }
+    // swallow the back press that comes with the swipe that just left the chat
+    return Date.now() - (this.leftChatAt || 0) < 800
+  },
+
+  handleMessage(raw) {
+    let msg
+    try {
+      msg = JSON.parse(raw)
+    } catch (e) {
+      return
+    }
+
+    if (msg.type === 'chats') {
+      const newest = msg.chats[0]
+      const known = this.chats[0]
+      if (newest && (!known || newest.id !== known.id)) {
+        vibrator.vibrate({ mode: 'short' })
+      }
+      this.chats = msg.chats.map((c) => Object.assign({}, c, { ago: timeAgo(c.ts) }, avatarFor(c.name)))
+      if (this.current) {
+        // a new message may have arrived in the open conversation
+        this.send({ type: 'history', id: this.current.id })
+      } else {
+        this.status = ''
+      }
+    } else if (msg.type === 'replies') {
+      this.replies = msg.replies
+      storage.set({ key: 'replies', value: JSON.stringify(msg.replies) })
+    } else if (msg.type === 'history') {
+      if (this.current && msg.id === this.current.id) {
+        this.history = msg.messages.map((m) => Object.assign({}, m, { hm: hourMinute(m.ts) }))
+        const lastTheirs = msg.messages.filter((m) => !m.me).pop()
+        this.suggestions = lastTheirs ? suggestionsFor(lastTheirs.t) : []
+      }
+    } else if (msg.type === 'sent') {
+      this.status = msg.ok ? 'Enviado!' : 'Não enviado'
+      if (msg.ok && this.current) {
+        // stay in the conversation and show the reply in the history
+        this.send({ type: 'history', id: this.current.id })
+      }
+    }
+  },
+
+  send(payload, retried) {
+    this.conn.send({
+      data: payload,
+      fail: (res) => {
+        if (!retried) {
+          // the link to the phone is often still waking up, try once more
+          setTimeout(() => this.send(payload, true), 1000)
+          return
+        }
+        this.status = res && res.code === 1006 ? 'Sem conexão' : 'Falha ' + (res && res.code)
+      }
+    })
+  },
+
+  sync() {
+    this.send({ type: 'sync' })
+  },
+
+  openChat(chat) {
+    this.current = chat
+    this.history = []
+    this.status = 'Escolha a resposta'
+    this.send({ type: 'history', id: chat.id })
+  },
+
+  closeChat() {
+    // leaving the chat sends nothing that is still waiting
+    this.undo()
+    this.current = null
+    this.history = []
+    this.suggestions = []
+    this.sync()
+  },
+
+  clearHistory() {
+    if (!this.confirmClear) {
+      // ask for a second tap, then give up after a few seconds
+      this.confirmClear = true
+      setTimeout(() => {
+        this.confirmClear = false
+      }, 3000)
+      return
+    }
+    this.confirmClear = false
+    this.chats = []
+    this.status = 'Histórico limpo'
+    this.send({ type: 'clear' })
+  },
+
+  sendLocation() {
+    this.schedule({ type: 'location', id: this.current.id }, 'Localização')
+  },
+
+  reply(text) {
+    this.schedule({ type: 'reply', id: this.current.id, text: text }, text)
+  },
+
+  // Wait a few seconds before sending, so a mistaken tap can be undone
+  schedule(payload, label) {
+    if (this.pending) {
+      // only one message waits at a time; the newest tap replaces it
+      clearInterval(this.pending.timer)
+    }
+    this.countdown = 3
+    this.status = 'Enviando: ' + label
+    const timer = setInterval(() => {
+      this.countdown--
+      if (this.countdown > 0) {
+        return
+      }
+      clearInterval(timer)
+      this.pending = null
+      this.status = 'Enviando...'
+      this.send(payload)
+    }, 1000)
+    this.pending = { timer: timer }
+  },
+
+  undo() {
+    if (!this.pending) {
+      return
+    }
+    clearInterval(this.pending.timer)
+    this.pending = null
+    this.status = 'Cancelado'
+  }
+}
+</script>
+
+<style>
+/* Mi Band 10 (212x520 pill). Fixed-height page; native list for the chat list, a scroll view for
+   the conversation (bubbles have variable height). Empty tail clears the rounded bottom. */
+.page {
+  width: 212px;
+  height: 520px;
+  flex-direction: column;
+  padding: 30px 4px 0 4px;
+  background-color: #000000;
+}
+.list {
+  flex: 1;
+  width: 204px;
+}
+.page-free {
+  width: 212px;
+  flex-direction: column;
+  padding: 30px 4px 0 4px;
+  background-color: #000000;
+}
+.tail {
+  width: 204px;
+  height: 60px;
+}
+.header {
+  width: 204px;
+  height: 70px;
+  flex-direction: column;
+  align-items: center;
+}
+.eyebrow {
+  font-size: 24px;
+  color: #30d158;
+  font-weight: bold;
+}
+.status {
+  font-size: 20px;
+  color: #ffb020;
+  text-align: center;
+  margin-top: 4px;
+}
+
+/* Chat list */
+.row {
+  width: 204px;
+  height: 138px;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 14px;
+  margin-bottom: 8px;
+  border-radius: 28px;
+  background-color: #2c2c2e;
+}
+.row-head {
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.avatar {
+  width: 48px;
+  height: 48px;
+  line-height: 48px;
+  border-radius: 24px;
+  font-size: 24px;
+  font-weight: bold;
+  color: #000000;
+  text-align: center;
+  margin-right: 10px;
+}
+.avatar-big {
+  width: 72px;
+  height: 72px;
+  line-height: 72px;
+  border-radius: 36px;
+  font-size: 34px;
+  margin: 0 0 8px 0;
+}
+.row-title {
+  flex: 1;
+  flex-direction: column;
+}
+.row-name {
+  font-size: 24px;
+  color: #ffffff;
+  font-weight: bold;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.row-time {
+  font-size: 18px;
+  color: #8e8e93;
+}
+.badge {
+  min-width: 36px;
+  height: 36px;
+  line-height: 36px;
+  padding: 0 8px;
+  border-radius: 18px;
+  font-size: 22px;
+  font-weight: bold;
+  color: #000000;
+  text-align: center;
+  background-color: #30d158;
+}
+.row-preview {
+  font-size: 20px;
+  color: #aeaeb2;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.action {
+  width: 204px;
+  height: 76px;
+  justify-content: center;
+  align-items: center;
+  margin-bottom: 8px;
+  border-radius: 38px;
+  background-color: #2c2c2e;
+}
+.action-label {
+  font-size: 24px;
+  color: #ffffff;
+}
+.danger-label {
+  color: #ff453a;
+}
+.footer-item {
+  width: 204px;
+  height: 44px;
+  justify-content: center;
+  align-items: center;
+}
+.footer {
+  font-size: 18px;
+  color: #636366;
+}
+
+/* Conversation */
+.chat {
+  width: 204px;
+  flex-direction: column;
+  align-items: center;
+}
+.chat-title {
+  font-size: 26px;
+  color: #ffffff;
+  font-weight: bold;
+  text-align: center;
+  margin-bottom: 12px;
+}
+.empty {
+  font-size: 22px;
+  color: #8e8e93;
+  margin: 12px 0;
+}
+.bubble {
+  /* fixed width: inside a scroll view, auto-sized bubbles shrink and break every word */
+  width: 204px;
+  flex-direction: column;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  border-radius: 24px;
+}
+.theirs {
+  background-color: #2c2c2e;
+}
+.mine {
+  background-color: #0b5c32;
+}
+.bubble-meta {
+  width: 172px;
+  font-size: 18px;
+  color: #aeaeb2;
+  lines: 1;
+  text-overflow: ellipsis;
+  margin-bottom: 4px;
+}
+.bubble-text {
+  width: 172px;
+  font-size: 26px;
+  line-height: 34px;
+  color: #ffffff;
+}
+.pill {
+  width: 204px;
+  min-height: 76px;
+  padding: 14px 16px;
+  margin-top: 10px;
+  justify-content: center;
+  align-items: center;
+  border-radius: 38px;
+  background-color: #2c2c2e;
+}
+.suggestion {
+  background-color: #30d158;
+}
+.undo {
+  background-color: #ffb020;
+}
+.pill-label {
+  width: 172px;
+  font-size: 24px;
+  line-height: 30px;
+  color: #ffffff;
+  text-align: center;
+}
+.dark-label {
+  color: #000000;
+  font-weight: bold;
+}
+.subtle-label {
+  color: #aeaeb2;
+}
+</style>

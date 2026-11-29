@@ -1,0 +1,602 @@
+<template>
+  <div class="page" @swipe="onRootSwipe">
+    <!-- Refeição: marcar quanto comeu, pular ou desfazer -->
+    <list class="list" bounces="true" if="{{ mode === 'meal' }}">
+      <list-item type="meal-head" class="head">
+        <text class="head-time">{{ sel.time || 'Refeição' }}</text>
+        <text class="head-name">{{ sel.name }}</text>
+        <text class="head-sub">previsto {{ sel.planned }} kcal</text>
+      </list-item>
+      <list-item type="food" class="food" for="{{ sel.foods }}">
+        <text class="food-label">{{ $item }}</text>
+      </list-item>
+      <list-item type="stepper" class="stepper-item">
+        <div class="stepper">
+          <text class="step" @click="change(-50)">−</text>
+          <div class="value-box">
+            <text class="value">{{ amount }}</text>
+            <text class="value-unit">kcal</text>
+          </div>
+          <text class="step" @click="change(50)">+</text>
+        </div>
+      </list-item>
+      <list-item type="primary" class="btn primary" @click="eat">
+        <text class="btn-label primary-label">{{ sel.status === 'eaten' ? 'Salvar' : 'Comi' }}</text>
+      </list-item>
+      <list-item type="secondary" class="btn secondary" if="{{ fromDue }}" @click="snooze">
+        <text class="btn-label">Adiar 15 min</text>
+      </list-item>
+      <list-item type="secondary" class="btn secondary" if="{{ sel.status !== 'eaten' && sel.status !== 'skipped' }}" @click="skip">
+        <text class="btn-label">Pular</text>
+      </list-item>
+      <list-item type="secondary" class="btn secondary" if="{{ sel.status === 'eaten' || sel.status === 'skipped' }}" @click="undo">
+        <text class="btn-label">Desfazer</text>
+      </list-item>
+      <list-item type="tail" class="tail"></list-item>
+    </list>
+
+    <!-- Calorias livres: fora da dieta -->
+    <list class="list" bounces="true" if="{{ mode === 'free' }}">
+      <list-item type="free-head" class="head small-head">
+        <text class="head-time blue">Calorias livres</text>
+        <text class="head-sub">fora da dieta</text>
+      </list-item>
+      <list-item type="stepper" class="stepper-item">
+        <div class="stepper">
+          <text class="step" @click="change(-50)">−</text>
+          <div class="value-box">
+            <text class="value">{{ amount }}</text>
+            <text class="value-unit">kcal</text>
+          </div>
+          <text class="step" @click="change(50)">+</text>
+        </div>
+      </list-item>
+      <list-item type="stepper" class="stepper-item">
+        <div class="stepper">
+          <text class="step" @click="change(-10)">−</text>
+          <text class="value-small">10 em 10</text>
+          <text class="step" @click="change(10)">+</text>
+        </div>
+      </list-item>
+      <list-item type="primary" class="btn primary blue-bg" @click="addFree">
+        <text class="btn-label primary-label">Adicionar</text>
+      </list-item>
+      <list-item type="tail" class="tail"></list-item>
+    </list>
+
+    <!-- Uma caloria livre já registrada -->
+    <list class="list" bounces="true" if="{{ mode === 'freeItem' }}">
+      <list-item type="item-head" class="head">
+        <text class="head-time blue">Livre</text>
+        <text class="head-name">{{ sel.kcal }} kcal</text>
+        <text class="head-sub">às {{ sel.at }}</text>
+      </list-item>
+      <list-item type="secondary" class="btn danger" @click="removeFree">
+        <text class="btn-label">Remover</text>
+      </list-item>
+      <list-item type="tail" class="tail"></list-item>
+    </list>
+
+    <!-- Hoje -->
+    <list class="list" bounces="true" if="{{ mode === 'home' }}">
+      <list-item type="header" class="header">
+        <text class="eyebrow">Hoje</text>
+        <div class="ring">
+          <progress type="arc" percent="{{ ringPercent }}" class="ring-arc" if="{{ !over }}"></progress>
+          <progress type="arc" percent="100" class="ring-arc ring-over" if="{{ over }}"></progress>
+          <div class="ring-center">
+            <text class="count">{{ eaten }}</text>
+            <text class="count-label">de {{ goal }} kcal</text>
+          </div>
+        </div>
+        <text class="status {{ over ? 'over' : '' }}">{{ status || balance }}</text>
+      </list-item>
+      <list-item type="row" class="row" for="{{ meals }}" @click="openMeal($item)">
+        <image class="row-icon" src="/common/{{ iconOf($item) }}.png"></image>
+        <div class="row-text">
+          <text class="row-name">{{ $item.name }}</text>
+          <text class="row-sub {{ iconOf($item) }}">{{ label($item) }}</text>
+        </div>
+      </list-item>
+      <list-item type="add" class="add" @click="openFree">
+        <text class="add-label">+ Calorias livres</text>
+      </list-item>
+      <list-item type="free-row" class="row" for="{{ free }}" @click="openFreeItem($item)">
+        <div class="row-text">
+          <text class="row-name">Livre {{ $item.kcal }} kcal</text>
+          <text class="row-sub upcoming">às {{ $item.at }}</text>
+        </div>
+      </list-item>
+      <list-item type="tail" class="tail"></list-item>
+    </list>
+  </div>
+</template>
+
+<script>
+import interconnect from '@system.interconnect'
+import vibrator from '@system.vibrator'
+import router from '@system.router'
+
+// same pattern as Remédios and Treino: several long pulses, a single one is easy to miss
+function buzz(times) {
+  for (let i = 0; i < times; i++) {
+    setTimeout(() => vibrator.vibrate({ mode: 'long' }), i * 900)
+  }
+}
+
+export default {
+  data: {
+    mode: 'home',
+    status: 'Conectando...',
+    goal: 0,
+    eaten: 0,
+    meals: [],
+    free: [],
+    ringPercent: 0,
+    over: false,
+    balance: '',
+    // meal or free entry being shown
+    sel: null,
+    fromDue: false,
+    amount: 0,
+    // meals due at the same time are answered one after the other
+    queue: []
+  },
+
+  onInit() {
+    this.conn = interconnect.instance()
+    this.conn.onopen = () => {
+      this.status = ''
+      this.send({ type: 'sync' })
+    }
+    this.conn.onclose = () => {
+      this.status = 'Desconectado'
+    }
+    this.conn.onerror = (err) => {
+      this.status = err.code === 1006 ? 'Sem conexão' : 'Erro ' + err.code
+    }
+    this.conn.onmessage = (res) => this.handleMessage(res.data)
+    // the connection may already be open when the page starts
+    this.conn.getReadyState({
+      success: (res) => {
+        if (res.status === 1) {
+          this.status = ''
+          this.send({ type: 'sync' })
+        }
+      }
+    })
+  },
+
+  handleMessage(raw) {
+    let msg
+    try {
+      msg = JSON.parse(raw)
+    } catch (e) {
+      return
+    }
+    if (msg.type === 'today') {
+      this.goal = msg.goal
+      this.eaten = msg.eaten
+      this.meals = msg.meals
+      this.free = msg.free.slice().reverse()
+      this.updateSummary()
+    } else if (msg.type === 'due') {
+      const waiting = this.queue.some((d) => d.slot === msg.slot)
+      const showing = this.mode === 'meal' && this.sel && this.sel.slot === msg.slot
+      if (!waiting && !showing) {
+        this.queue.push(msg)
+      }
+      if (this.mode === 'home') {
+        this.showNextDue()
+      }
+      buzz(4)
+    }
+  },
+
+  updateSummary() {
+    this.over = this.goal > 0 && this.eaten > this.goal
+    this.ringPercent = this.goal > 0 ? Math.min(100, Math.round((100 * this.eaten) / this.goal)) : 0
+    const left = this.goal - this.eaten
+    this.balance = left >= 0 ? 'Faltam ' + left + ' kcal' : 'Passou ' + -left + ' kcal'
+  },
+
+  showNextDue() {
+    if (this.queue.length === 0) {
+      return false
+    }
+    const due = this.queue.shift()
+    this.sel = { slot: due.slot, name: due.name, time: due.time, planned: due.planned, foods: due.foods || [], status: 'pending' }
+    this.amount = due.planned
+    this.fromDue = true
+    this.mode = 'meal'
+    return true
+  },
+
+  iconOf(meal) {
+    if (meal.status === 'eaten') {
+      return 'taken'
+    }
+    return meal.status || 'upcoming'
+  },
+
+  label(meal) {
+    if (meal.status === 'eaten') {
+      return 'Comi ' + meal.kcal + ' kcal'
+    }
+    if (meal.status === 'skipped') {
+      return 'Pulada'
+    }
+    const kcal = meal.planned + ' kcal'
+    if (meal.status === 'pending') {
+      return 'Pendente · ' + kcal
+    }
+    return meal.time ? meal.time + ' · ' + kcal : kcal
+  },
+
+  openMeal(meal) {
+    this.sel = meal
+    this.amount = meal.status === 'eaten' ? meal.kcal : meal.planned
+    this.fromDue = false
+    this.mode = 'meal'
+  },
+
+  openFree() {
+    this.sel = null
+    this.amount = 100
+    this.mode = 'free'
+  },
+
+  openFreeItem(entry) {
+    this.sel = entry
+    this.mode = 'freeItem'
+  },
+
+  change(delta) {
+    this.amount = Math.max(0, Math.min(5000, this.amount + delta))
+  },
+
+  eat() {
+    this.send({ type: 'eat', slot: this.sel.slot, kcal: this.amount })
+    this.leave()
+  },
+
+  skip() {
+    this.send({ type: 'skip', slot: this.sel.slot })
+    this.leave()
+  },
+
+  undo() {
+    this.send({ type: 'undo', slot: this.sel.slot })
+    this.leave()
+  },
+
+  snooze() {
+    this.send({ type: 'snooze', slot: this.sel.slot })
+    this.status = 'Lembro em 15 min'
+    this.leave()
+  },
+
+  addFree() {
+    if (this.amount > 0) {
+      this.send({ type: 'free', kcal: this.amount })
+    }
+    this.leave()
+  },
+
+  removeFree() {
+    this.send({ type: 'removeFree', id: this.sel.id })
+    this.leave()
+  },
+
+  // back to the day, or on to the next meal that is due
+  leave() {
+    this.leftAt = Date.now()
+    if (!this.showNextDue()) {
+      this.sel = null
+      this.fromDue = false
+      this.mode = 'home'
+    }
+  },
+
+  // system back gesture: leave the inner screen first, then the app
+  onRootSwipe(e) {
+    if (!e || e.direction !== 'right') {
+      return
+    }
+    if (this.mode !== 'home') {
+      this.queue = []
+      this.leave()
+    } else {
+      router.back()
+    }
+  },
+
+  onBackPress() {
+    if (this.mode !== 'home') {
+      this.queue = []
+      this.leave()
+      return true
+    }
+    // swallow the back press that comes with the swipe that just left an inner screen
+    return Date.now() - (this.leftAt || 0) < 800
+  },
+
+  send(payload, retried) {
+    this.conn.send({
+      data: payload,
+      fail: (res) => {
+        if (!retried) {
+          setTimeout(() => this.send(payload, true), 1000)
+          return
+        }
+        this.status = res && res.code === 1006 ? 'Sem conexão' : 'Falha ' + (res && res.code)
+      }
+    })
+  }
+}
+</script>
+
+<style>
+/* Mi Band 10 (212x520 pill). Fixed-height page, native list fills it, empty tail row so the
+   last item scrolls clear of the rounded bottom. */
+.page {
+  width: 212px;
+  height: 520px;
+  flex-direction: column;
+  padding: 30px 4px 0 4px;
+  background-color: #000000;
+}
+.list {
+  flex: 1;
+  width: 204px;
+}
+.tail {
+  width: 204px;
+  height: 60px;
+}
+
+/* Today */
+.header {
+  width: 204px;
+  height: 264px;
+  flex-direction: column;
+  align-items: center;
+}
+.eyebrow {
+  font-size: 24px;
+  color: #30d158;
+  font-weight: bold;
+}
+.ring {
+  width: 168px;
+  height: 168px;
+  margin-top: 10px;
+}
+.ring-arc {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 168px;
+  height: 168px;
+  start-angle: 0deg;
+  total-angle: 360deg;
+  stroke-width: 14px;
+  color: #30d158;
+  layer-color: #2c2c2e;
+}
+.ring-over {
+  color: #ff453a;
+}
+.ring-center {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 168px;
+  height: 168px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+.count {
+  font-size: 48px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.count-label {
+  font-size: 18px;
+  color: #aeaeb2;
+}
+.status {
+  font-size: 20px;
+  color: #ffb020;
+  margin-top: 8px;
+}
+.over {
+  color: #ff453a;
+}
+.row {
+  width: 204px;
+  height: 104px;
+  flex-direction: row;
+  align-items: center;
+  padding: 0 14px;
+  margin-bottom: 8px;
+  border-radius: 28px;
+  background-color: #2c2c2e;
+}
+.row-icon {
+  width: 40px;
+  height: 40px;
+  margin-right: 12px;
+}
+.row-text {
+  flex: 1;
+  flex-direction: column;
+}
+.row-name {
+  font-size: 24px;
+  color: #ffffff;
+  font-weight: bold;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.row-sub {
+  font-size: 20px;
+  lines: 1;
+}
+.taken {
+  color: #30d158;
+}
+.pending {
+  color: #ffb020;
+}
+.skipped {
+  color: #8e8e93;
+}
+.upcoming {
+  color: #8e8e93;
+}
+.add {
+  width: 204px;
+  height: 76px;
+  justify-content: center;
+  align-items: center;
+  margin-bottom: 8px;
+  border-radius: 38px;
+  background-color: #0a84ff;
+}
+.add-label {
+  font-size: 24px;
+  color: #ffffff;
+  font-weight: bold;
+}
+
+/* Meal, free calories */
+.head {
+  width: 204px;
+  height: 200px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.small-head {
+  height: 120px;
+}
+.head-time {
+  font-size: 28px;
+  color: #ffb020;
+  font-weight: bold;
+}
+.blue {
+  color: #0a84ff;
+}
+.head-name {
+  width: 204px;
+  font-size: 34px;
+  color: #ffffff;
+  font-weight: bold;
+  text-align: center;
+  lines: 3;
+  margin-top: 6px;
+}
+.head-sub {
+  font-size: 20px;
+  color: #8e8e93;
+  margin-top: 6px;
+}
+.food {
+  width: 204px;
+  height: 64px;
+  flex-direction: row;
+  align-items: center;
+  padding: 0 16px;
+  margin-bottom: 6px;
+  border-radius: 24px;
+  background-color: #1c1c1e;
+}
+.food-label {
+  width: 172px;
+  font-size: 20px;
+  color: #ffffff;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.stepper-item {
+  width: 204px;
+  height: 92px;
+  justify-content: center;
+}
+.stepper {
+  width: 204px;
+  height: 80px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 7px;
+  border-radius: 40px;
+  background-color: #2c2c2e;
+}
+.step {
+  width: 62px;
+  height: 62px;
+  line-height: 62px;
+  border-radius: 31px;
+  font-size: 34px;
+  color: #ffffff;
+  text-align: center;
+  background-color: #48484a;
+}
+.value-box {
+  width: 66px;
+  flex-direction: column;
+  align-items: center;
+}
+.value {
+  font-size: 30px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.value-unit {
+  font-size: 16px;
+  color: #8e8e93;
+}
+.value-small {
+  width: 66px;
+  font-size: 16px;
+  color: #8e8e93;
+  text-align: center;
+}
+.btn {
+  width: 204px;
+  justify-content: center;
+  align-items: center;
+  margin-top: 10px;
+}
+.primary {
+  height: 92px;
+  border-radius: 46px;
+  background-color: #30d158;
+}
+.blue-bg {
+  background-color: #0a84ff;
+}
+.secondary {
+  height: 76px;
+  border-radius: 38px;
+  background-color: #2c2c2e;
+}
+.danger {
+  height: 92px;
+  border-radius: 46px;
+  background-color: #ff453a;
+}
+.btn-label {
+  font-size: 26px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.primary-label {
+  font-size: 32px;
+  color: #000000;
+}
+</style>

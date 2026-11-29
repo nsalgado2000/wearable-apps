@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <circle cx="64" cy="64" r="64" fill="#30d158"/>
+  <!-- plate -->
+  <circle cx="64" cy="66" r="30" fill="#ffffff"/>
+  <circle cx="64" cy="66" r="20" fill="#c8f5d4"/>
+  <!-- fork -->
+  <rect x="22" y="34" width="5" height="64" rx="2.5" fill="#ffffff"/>
+  <rect x="16" y="34" width="4" height="22" rx="2" fill="#ffffff"/>
+  <rect x="29" y="34" width="4" height="22" rx="2" fill="#ffffff"/>
+  <rect x="16" y="52" width="17" height="6" rx="3" fill="#ffffff"/>
+  <!-- knife -->
+  <path d="M104 34 C112 42 112 58 106 64 L106 98 a2.5 2.5 0 0 1 -5 0 L101 34 Z" fill="#ffffff"/>
+</svg>

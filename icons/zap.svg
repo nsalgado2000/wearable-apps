@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <circle cx="64" cy="64" r="64" fill="#30d158"/>
+  <!-- speech bubble -->
+  <path d="M64 28c-21 0-38 14-38 32 0 10 5 19 14 25l-4 15 17-10c4 1 7 1 11 1 21 0 38-14 38-31S85 28 64 28z" fill="#ffffff"/>
+  <!-- reply arrow -->
+  <path d="M60 46 L44 59 L60 72 L60 64 C70 64 78 66 84 75 C82 62 74 55 60 54 Z" fill="#0b6b39"/>
+</svg>

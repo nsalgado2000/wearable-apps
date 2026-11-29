@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+.temp_*/
+# Xiaomi SDK/demo downloads, kept locally for reference only
+ref/
+*.log
+.DS_Store
+
+# chave privada de assinatura dos apps (nunca no git)
+sign/

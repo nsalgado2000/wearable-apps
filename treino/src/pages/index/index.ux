@@ -1,0 +1,689 @@
+<template>
+  <!-- Lists use the native list; workout screens let the whole page scroll (no <scroll>: text did not render inside it on the Band 10) -->
+  <div class="{{ (inWorkout || summary) ? 'page-free' : 'page' }}" @swipe="onRootSwipe">
+    <!-- Treino concluído -->
+    <div class="screen" if="{{ summary && !inWorkout }}">
+      <image class="done-icon" src="/common/taken.png"></image>
+      <text class="done-title">Treino concluído</text>
+      <text class="done-workout">{{ summary.workout }}</text>
+      <div class="stat">
+        <text class="stat-value">{{ summary.minutes }} min</text>
+        <text class="stat-label">duração</text>
+      </div>
+      <div class="stat">
+        <text class="stat-value">{{ summary.sets }}</text>
+        <text class="stat-label">séries</text>
+      </div>
+      <div class="stat">
+        <text class="stat-value">{{ summary.volume }} kg</text>
+        <text class="stat-label">volume (carga × reps)</text>
+      </div>
+      <text class="done-count">{{ totalWorkouts }} {{ totalWorkouts === 1 ? 'treino feito' : 'treinos feitos' }}</text>
+      <div class="btn primary" @click="dismissSummary">
+        <text class="btn-label primary-label">OK</text>
+      </div>
+      <div class="tail"></div>
+    </div>
+
+    <!-- Escolher treino -->
+    <list class="list" bounces="true" if="{{ !inWorkout && !summary }}">
+      <list-item type="header" class="header">
+        <text class="eyebrow">Treino</text>
+        <text class="status">{{ status || (fichas.length === 0 ? 'Cadastre os treinos no celular: Gadgetbridge > Meus apps > Treino' : totalWorkouts + (totalWorkouts === 1 ? ' treino feito' : ' treinos feitos')) }}</text>
+      </list-item>
+      <list-item type="resume" class="row resume" if="{{ session }}" @click="resume">
+        <text class="row-name resume-label">Continuar</text>
+        <text class="row-sub resume-sub">{{ session.fichaName }} · {{ session.doneSets }}/{{ session.totalSets }} séries</text>
+      </list-item>
+      <list-item type="ficha" class="row" for="{{ fichas }}" @click="start($item)">
+        <text class="row-name">{{ $item.name }}</text>
+        <text class="row-sub">{{ $item.count }} exercícios</text>
+      </list-item>
+      <list-item type="tail" class="tail"></list-item>
+    </list>
+
+    <!-- Escolher exercício -->
+    <div class="screen" if="{{ inWorkout && session && picking }}">
+      <text class="eyebrow">Exercícios</text>
+      <div class="pick {{ $item.i === session.ex - 1 ? 'pick-current' : '' }}" for="{{ session.exercises }}" @click="gotoExercise($item)">
+        <image class="pick-icon" if="{{ $item.done >= $item.sets }}" src="/common/taken.png"></image>
+        <text class="pick-name">{{ $item.name }}</text>
+        <text class="pick-sub">{{ $item.done }}/{{ $item.sets }}</text>
+      </div>
+      <div class="tail"></div>
+    </div>
+
+    <!-- Descanso -->
+    <div class="screen" if="{{ inWorkout && session && !picking && restLeft > 0 }}">
+      <text class="eyebrow">Descanso</text>
+      <div class="ring">
+        <progress type="arc" percent="{{ restPercent }}" class="ring-arc"></progress>
+        <div class="ring-center">
+          <text class="countdown">{{ restLabel }}</text>
+        </div>
+      </div>
+      <text class="next-label">A seguir</text>
+      <text class="next-name">{{ session.name }}</text>
+      <text class="next-sub">Série {{ session.set }} de {{ session.sets }}</text>
+      <div class="btn secondary" @click="skipRest">
+        <text class="btn-label">Pular descanso</text>
+      </div>
+      <div class="tail"></div>
+    </div>
+
+    <!-- Série atual -->
+    <div class="screen" if="{{ inWorkout && session && !picking && restLeft <= 0 }}">
+      <div class="progress">
+        <progress type="arc" percent="{{ workoutPercent }}" class="progress-arc"></progress>
+        <div class="progress-center">
+          <text class="progress-value">{{ session.doneSets }}/{{ session.totalSets }}</text>
+          <text class="progress-label">séries</text>
+        </div>
+      </div>
+      <text class="eyebrow">{{ session.fichaName }}</text>
+      <text class="ex-name">{{ session.name }}</text>
+      <text class="ex-set">Série {{ session.set }} de {{ session.sets }}</text>
+
+      <text class="field-label">Carga</text>
+      <div class="stepper">
+        <text class="step" @click="changeLoad(-2.5)">−</text>
+        <text class="value">{{ loadLabel }}</text>
+        <text class="step" @click="changeLoad(2.5)">+</text>
+      </div>
+
+      <text class="field-label">Repetições</text>
+      <div class="stepper">
+        <text class="step" @click="changeReps(-1)">−</text>
+        <text class="value">{{ reps }}</text>
+        <text class="step" @click="changeReps(1)">+</text>
+      </div>
+
+      <div class="btn primary" @click="done">
+        <text class="btn-label primary-label">Feito</text>
+      </div>
+      <div class="btn secondary" @click="openPicker">
+        <text class="btn-label">Exercícios</text>
+      </div>
+      <div class="btn secondary" @click="skipExercise">
+        <text class="btn-label">Pular exercício</text>
+      </div>
+      <div class="btn secondary" @click="finish">
+        <text class="btn-label danger-label">{{ confirmFinish ? 'Confirmar' : 'Encerrar treino' }}</text>
+      </div>
+      <div class="tail"></div>
+    </div>
+  </div>
+</template>
+
+<script>
+import interconnect from '@system.interconnect'
+import vibrator from '@system.vibrator'
+import router from '@system.router'
+
+// several long pulses: a single vibration is easy to miss in the middle of a workout
+function buzz(times) {
+  for (let i = 0; i < times; i++) {
+    setTimeout(() => vibrator.vibrate({ mode: 'long' }), i * 900)
+  }
+}
+
+function formatLoad(load) {
+  const text = (Math.round(load * 10) / 10).toString().replace('.', ',')
+  return text + ' kg'
+}
+
+export default {
+  data: {
+    status: 'Conectando...',
+    fichas: [],
+    session: null,
+    load: 0,
+    loadLabel: '0 kg',
+    reps: 0,
+    restLeft: 0,
+    restTotal: 90,
+    restLabel: '',
+    restPercent: 0,
+    confirmFinish: false,
+    // the workout screens are shown only while you are in a workout; back returns to the list
+    inWorkout: false,
+    picking: false,
+    summary: null,
+    totalWorkouts: 0,
+    workoutPercent: 0
+  },
+
+  onInit() {
+    this.conn = interconnect.instance()
+    this.conn.onopen = () => {
+      this.status = ''
+      this.send({ type: 'sync' })
+    }
+    this.conn.onclose = () => {
+      this.status = 'Desconectado'
+    }
+    this.conn.onerror = (err) => {
+      this.status = err.code === 1006 ? 'Sem conexão' : 'Erro ' + err.code
+    }
+    this.conn.onmessage = (res) => this.handleMessage(res.data)
+    this.conn.getReadyState({
+      success: (res) => {
+        if (res.status === 1) {
+          this.status = ''
+          this.send({ type: 'sync' })
+        }
+      }
+    })
+  },
+
+  onDestroy() {
+    this.stopTimer()
+  },
+
+  handleMessage(raw) {
+    let msg
+    try {
+      msg = JSON.parse(raw)
+    } catch (e) {
+      return
+    }
+    if (msg.type !== 'state') {
+      return
+    }
+    this.fichas = msg.fichas || []
+    this.totalWorkouts = msg.totalWorkouts || 0
+    this.summary = msg.summary || null
+    const previous = this.session
+    this.session = msg.session || null
+    if (!this.session) {
+      this.inWorkout = false
+      this.picking = false
+    } else if (msg.restOver || this.startRequested) {
+      // a set is due again, or a workout was just started: show it
+      this.inWorkout = true
+      this.startRequested = false
+    }
+    if (this.session) {
+      // a new set starts from the load and reps used last time for this exercise
+      const sameSet = previous && previous.name === this.session.name && previous.set === this.session.set
+      if (!sameSet) {
+        this.reps = this.session.lastReps || this.session.reps
+      }
+      // the load is the exercise's load on the phone; skip the echo of a change just made here
+      if (Date.now() - (this.loadChangedAt || 0) > 1500) {
+        this.load = this.session.lastLoad || 0
+        this.loadLabel = formatLoad(this.load)
+      }
+      this.restTotal = this.session.restTotal || 90
+      this.workoutPercent = this.session.totalSets ? Math.round((100 * this.session.doneSets) / this.session.totalSets) : 0
+      this.startRest(this.session.restLeft || 0)
+    } else {
+      this.startRest(0)
+    }
+    if (msg.restOver && !this.buzzedForRest) {
+      buzz(4)
+    }
+    this.buzzedForRest = false
+  },
+
+  // The app is paused while the screen is off, so count against the end time instead of
+  // decrementing every second: when the screen comes back the remaining time is right.
+  startRest(seconds) {
+    this.stopTimer()
+    this.restEndsAt = Date.now() + seconds * 1000
+    this.tickRest()
+    if (seconds <= 0) {
+      return
+    }
+    this.timer = setInterval(() => this.tickRest(), 500)
+  },
+
+  tickRest() {
+    this.restLeft = Math.max(0, Math.ceil((this.restEndsAt - Date.now()) / 1000))
+    this.updateRestLabel()
+    if (this.restLeft <= 0 && this.timer) {
+      this.stopTimer()
+      buzz(4)
+      // the phone also announces the end of the rest; don't buzz twice for the same rest
+      this.buzzedForRest = true
+    }
+  },
+
+  onShow() {
+    // back from the screen being off: refresh right away and ask the phone for the current state
+    if (this.restEndsAt) {
+      this.tickRest()
+    }
+    if (this.conn) {
+      this.send({ type: 'sync' })
+    }
+  },
+
+  stopTimer() {
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+  },
+
+  updateRestLabel() {
+    const left = Math.max(0, this.restLeft)
+    const minutes = Math.floor(left / 60)
+    const seconds = left % 60
+    this.restLabel = minutes + ':' + (seconds < 10 ? '0' : '') + seconds
+    this.restPercent = this.restTotal ? Math.round((100 * left) / this.restTotal) : 0
+  },
+
+  start(ficha) {
+    this.status = 'Iniciando...'
+    this.startRequested = true
+    this.send({ type: 'start', ficha: ficha.id })
+  },
+
+  resume() {
+    this.inWorkout = true
+  },
+
+  openPicker() {
+    this.picking = true
+  },
+
+  gotoExercise(item) {
+    this.picking = false
+    this.send({ type: 'goto', ex: item.i })
+  },
+
+  dismissSummary() {
+    this.summary = null
+    this.send({ type: 'dismissSummary' })
+  },
+
+  // back from a workout goes to the list (the workout keeps running on the phone)
+  onRootSwipe(e) {
+    if (!e || e.direction !== 'right') {
+      return
+    }
+    if (this.picking) {
+      this.picking = false
+      this.leftWorkoutAt = Date.now()
+    } else if (this.inWorkout) {
+      this.inWorkout = false
+      this.leftWorkoutAt = Date.now()
+    } else {
+      router.back()
+    }
+  },
+
+  onBackPress() {
+    if (this.picking) {
+      this.picking = false
+      this.leftWorkoutAt = Date.now()
+      return true
+    }
+    if (this.inWorkout) {
+      this.inWorkout = false
+      this.leftWorkoutAt = Date.now()
+      return true
+    }
+    // swallow the back press that comes with the swipe that just left the workout
+    return Date.now() - (this.leftWorkoutAt || 0) < 800
+  },
+
+  changeLoad(delta) {
+    this.load = Math.max(0, this.load + delta)
+    this.loadLabel = formatLoad(this.load)
+    this.loadChangedAt = Date.now()
+    // send after a short pause, so a burst of taps is one update on the phone
+    if (this.loadTimer) {
+      clearTimeout(this.loadTimer)
+    }
+    this.loadTimer = setTimeout(() => {
+      this.loadTimer = null
+      this.send({ type: 'setLoad', load: this.load })
+    }, 400)
+  },
+
+  changeReps(delta) {
+    this.reps = Math.max(0, this.reps + delta)
+  },
+
+  done() {
+    this.send({ type: 'done', load: this.load, reps: this.reps })
+  },
+
+  skipRest() {
+    this.startRest(0)
+    this.send({ type: 'skipRest' })
+  },
+
+  skipExercise() {
+    this.send({ type: 'skipExercise' })
+  },
+
+  finish() {
+    if (!this.confirmFinish) {
+      this.confirmFinish = true
+      setTimeout(() => {
+        this.confirmFinish = false
+      }, 3000)
+      return
+    }
+    this.confirmFinish = false
+    this.send({ type: 'finish' })
+  },
+
+  send(payload, retried) {
+    this.conn.send({
+      data: payload,
+      fail: (res) => {
+        if (!retried) {
+          setTimeout(() => this.send(payload, true), 1000)
+          return
+        }
+        this.status = res && res.code === 1006 ? 'Sem conexão' : 'Falha ' + (res && res.code)
+      }
+    })
+  }
+}
+</script>
+
+<style>
+/* Mi Band 10 (212x520 pill), OLED */
+.page {
+  width: 212px;
+  height: 520px;
+  flex-direction: column;
+  padding: 30px 4px 0 4px;
+  background-color: #000000;
+}
+.page-free {
+  width: 212px;
+  flex-direction: column;
+  padding: 30px 4px 0 4px;
+  background-color: #000000;
+}
+.list {
+  flex: 1;
+  width: 204px;
+}
+.tail {
+  width: 204px;
+  height: 60px;
+}
+.header {
+  width: 204px;
+  height: 120px;
+  flex-direction: column;
+  align-items: center;
+}
+.eyebrow {
+  font-size: 24px;
+  color: #0a84ff;
+  font-weight: bold;
+  text-align: center;
+}
+.status {
+  width: 196px;
+  font-size: 20px;
+  color: #aeaeb2;
+  text-align: center;
+  margin-top: 6px;
+}
+.row {
+  width: 204px;
+  height: 96px;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 18px;
+  margin-bottom: 8px;
+  border-radius: 28px;
+  background-color: #2c2c2e;
+}
+.resume {
+  background-color: #0a84ff;
+}
+.resume-label {
+  color: #000000;
+}
+.resume-sub {
+  color: #002a5c;
+}
+.row-name {
+  font-size: 26px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.row-sub {
+  font-size: 20px;
+  color: #8e8e93;
+}
+.screen {
+  width: 204px;
+  flex-direction: column;
+  align-items: center;
+}
+.ex-name {
+  width: 204px;
+  font-size: 32px;
+  line-height: 38px;
+  color: #ffffff;
+  font-weight: bold;
+  text-align: center;
+  margin-top: 10px;
+}
+.ex-set {
+  font-size: 22px;
+  color: #ffb020;
+  margin: 6px 0 14px 0;
+}
+.field-label {
+  font-size: 18px;
+  color: #8e8e93;
+  margin-top: 6px;
+}
+.stepper {
+  width: 204px;
+  height: 70px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 7px;
+  border-radius: 35px;
+  background-color: #2c2c2e;
+}
+.step {
+  width: 56px;
+  height: 56px;
+  line-height: 56px;
+  border-radius: 28px;
+  font-size: 32px;
+  color: #ffffff;
+  text-align: center;
+  background-color: #48484a;
+}
+.value {
+  font-size: 30px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.btn {
+  width: 204px;
+  justify-content: center;
+  align-items: center;
+  margin-top: 12px;
+}
+.primary {
+  height: 92px;
+  border-radius: 46px;
+  background-color: #30d158;
+}
+.secondary {
+  height: 72px;
+  border-radius: 36px;
+  background-color: #2c2c2e;
+}
+.btn-label {
+  font-size: 24px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.primary-label {
+  font-size: 32px;
+  color: #000000;
+}
+.danger-label {
+  color: #ff453a;
+}
+.progress {
+  width: 120px;
+  height: 120px;
+  margin-bottom: 8px;
+}
+.progress-arc {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 120px;
+  height: 120px;
+  start-angle: 0deg;
+  total-angle: 360deg;
+  stroke-width: 10px;
+  color: #30d158;
+  layer-color: #2c2c2e;
+}
+.progress-center {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 120px;
+  height: 120px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+.progress-value {
+  font-size: 28px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.progress-label {
+  font-size: 16px;
+  color: #8e8e93;
+}
+.pick {
+  width: 204px;
+  min-height: 76px;
+  flex-direction: row;
+  align-items: center;
+  padding: 12px 16px;
+  margin-top: 8px;
+  border-radius: 28px;
+  background-color: #2c2c2e;
+}
+.pick-current {
+  background-color: #0a3a66;
+}
+.pick-icon {
+  width: 32px;
+  height: 32px;
+  margin-right: 10px;
+}
+.pick-name {
+  flex: 1;
+  font-size: 22px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.pick-sub {
+  font-size: 20px;
+  color: #8e8e93;
+  margin-left: 8px;
+}
+.done-icon {
+  width: 72px;
+  height: 72px;
+  margin-top: 6px;
+}
+.done-title {
+  font-size: 30px;
+  color: #ffffff;
+  font-weight: bold;
+  margin-top: 8px;
+}
+.done-workout {
+  width: 204px;
+  font-size: 22px;
+  color: #0a84ff;
+  text-align: center;
+  margin-bottom: 10px;
+}
+.stat {
+  width: 204px;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 0;
+  margin-top: 8px;
+  border-radius: 24px;
+  background-color: #2c2c2e;
+}
+.stat-value {
+  font-size: 30px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.stat-label {
+  font-size: 18px;
+  color: #8e8e93;
+}
+.done-count {
+  font-size: 20px;
+  color: #30d158;
+  margin-top: 12px;
+}
+.ring {
+  width: 180px;
+  height: 180px;
+  margin: 14px 0;
+}
+.ring-arc {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 180px;
+  height: 180px;
+  start-angle: 0deg;
+  total-angle: 360deg;
+  stroke-width: 14px;
+  color: #0a84ff;
+  layer-color: #2c2c2e;
+}
+.ring-center {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 180px;
+  height: 180px;
+  justify-content: center;
+  align-items: center;
+}
+.countdown {
+  font-size: 52px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.next-label {
+  font-size: 18px;
+  color: #8e8e93;
+}
+.next-name {
+  width: 204px;
+  font-size: 26px;
+  color: #ffffff;
+  font-weight: bold;
+  text-align: center;
+}
+.next-sub {
+  font-size: 20px;
+  color: #ffb020;
+}
+</style>

@@ -1,0 +1,395 @@
+<template>
+  <div class="page" @swipe="onRootSwipe">
+    <!-- Hora de tomar -->
+    <list class="list" bounces="true" if="{{ due }}">
+      <list-item type="due" class="due">
+        <image class="due-icon" src="/common/pill-big.png"></image>
+        <text class="due-time">{{ due.time }}</text>
+        <text class="due-name">{{ due.name }}</text>
+        <text class="due-more">{{ queue.length > 0 ? '+' + queue.length + ' em seguida' : 'hora do remédio' }}</text>
+      </list-item>
+      <list-item type="primary" class="btn primary" @click="answer('taken')">
+        <text class="btn-label primary-label">Tomei</text>
+      </list-item>
+      <list-item type="secondary" class="btn secondary" @click="answer('snooze')">
+        <text class="btn-label">Adiar 15 min</text>
+      </list-item>
+      <list-item type="secondary" class="btn secondary" @click="answer('skip')">
+        <text class="btn-label">Pular</text>
+      </list-item>
+      <list-item type="tail" class="tail"></list-item>
+    </list>
+
+    <!-- Hoje -->
+    <list class="list" bounces="true" if="{{ !due }}">
+      <list-item type="header" class="header">
+        <text class="eyebrow">Hoje</text>
+        <div class="ring">
+          <progress type="arc" percent="{{ ringPercent }}" class="ring-arc"></progress>
+          <div class="ring-center">
+            <text class="count">{{ takenCount }}/{{ items.length }}</text>
+            <text class="count-label">tomados</text>
+          </div>
+        </div>
+        <text class="status">{{ status }}</text>
+      </list-item>
+      <list-item type="row" class="row" for="{{ items }}" @click="openItem($item)">
+        <image class="row-icon" src="/common/{{ stateOf($item) }}.png"></image>
+        <div class="row-text">
+          <text class="row-name">{{ $item.name }}</text>
+          <text class="row-sub {{ stateOf($item) }}">{{ label($item) }}</text>
+        </div>
+      </list-item>
+      <list-item type="footer" class="footer-item">
+        <text class="footer">{{ storageInfo }}</text>
+      </list-item>
+      <list-item type="tail" class="tail"></list-item>
+    </list>
+  </div>
+</template>
+
+<script>
+import interconnect from '@system.interconnect'
+import vibrator from '@system.vibrator'
+import device from '@system.device'
+import router from '@system.router'
+
+// same pattern as Treino: several long pulses, a single one is easy to miss
+function buzz(times) {
+  for (let i = 0; i < times; i++) {
+    setTimeout(() => vibrator.vibrate({ mode: 'long' }), i * 900)
+  }
+}
+
+// "Livre: 12,3 MB de 64 MB"; empty if the watch does not report storage
+function loadStorage(callback) {
+  const mb = (bytes) => (bytes / (1024 * 1024)).toFixed(1).replace('.', ',')
+  if (typeof device.getAvailableStorage !== 'function') {
+    callback('')
+    return
+  }
+  device.getAvailableStorage({
+    success: (free) => {
+      device.getTotalStorage({
+        success: () => callback(Math.round(free.availableStorage / (1024 * 1024)) + ' MB livres'),
+        fail: () => callback(Math.round(free.availableStorage / (1024 * 1024)) + ' MB livres')
+      })
+    },
+    fail: () => callback('')
+  })
+}
+
+export default {
+  data: {
+    status: 'Conectando...',
+    items: [],
+    due: null,
+    // doses due at the same time are answered one after the other
+    queue: [],
+    dateLabel: '',
+    takenCount: 0,
+    ringPercent: 0,
+    storageInfo: ''
+  },
+
+  onInit() {
+    try {
+      loadStorage((info) => {
+        this.storageInfo = info
+      })
+    } catch (e) {
+      this.storageInfo = ''
+    }
+    this.conn = interconnect.instance()
+    this.conn.onopen = () => {
+      this.status = ''
+      this.send({ type: 'sync' })
+    }
+    this.conn.onclose = () => {
+      this.status = 'Desconectado'
+    }
+    this.conn.onerror = (err) => {
+      this.status = err.code === 1006 ? 'Sem conexão' : 'Erro ' + err.code
+    }
+    this.conn.onmessage = (res) => this.handleMessage(res.data)
+    // the connection may already be open when the page starts
+    this.conn.getReadyState({
+      success: (res) => {
+        if (res.status === 1) {
+          this.status = ''
+          this.send({ type: 'sync' })
+        }
+      }
+    })
+  },
+
+  handleMessage(raw) {
+    let msg
+    try {
+      msg = JSON.parse(raw)
+    } catch (e) {
+      return
+    }
+    if (msg.type === 'today') {
+      this.items = msg.items
+      this.updateSummary()
+    } else if (msg.type === 'due') {
+      const waiting = this.queue.some((d) => d.slot === msg.slot)
+      const showing = this.due && this.due.slot === msg.slot
+      if (!waiting && !showing) {
+        this.queue.push(msg)
+      }
+      if (!this.due) {
+        this.due = this.queue.shift()
+      }
+      buzz(4)
+    }
+  },
+
+  updateSummary() {
+    const days = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado']
+    const now = new Date()
+    this.dateLabel = days[now.getDay()] + ', ' + now.getDate() + '/' + (now.getMonth() + 1)
+    this.takenCount = this.items.filter((i) => i.status === 'taken').length
+    this.ringPercent = this.items.length ? Math.round((100 * this.takenCount) / this.items.length) : 0
+  },
+
+  stateOf(item) {
+    return item.status || 'upcoming'
+  },
+
+  // system back gesture: leave the reminder screen first, then the app
+  onRootSwipe(e) {
+    if (!e || e.direction !== 'right') {
+      return
+    }
+    if (this.due) {
+      this.due = null
+      this.queue = []
+    } else {
+      router.back()
+    }
+  },
+
+  label(item) {
+    if (item.status === 'taken') {
+      return 'Tomado ' + item.at
+    }
+    if (item.status === 'skipped') {
+      return 'Pulado'
+    }
+    if (item.status === 'pending') {
+      return 'Pendente'
+    }
+    return 'Às ' + item.time
+  },
+
+  openItem(item) {
+    // only doses that are not done yet can be answered
+    if (item.status !== 'taken' && item.status !== 'skipped') {
+      this.due = item
+    }
+  },
+
+  answer(type) {
+    this.send({ type: type, slot: this.due.slot })
+    this.status = type === 'snooze' ? 'Lembro em 15 min' : ''
+    this.due = this.queue.length > 0 ? this.queue.shift() : null
+  },
+
+  send(payload, retried) {
+    this.conn.send({
+      data: payload,
+      fail: (res) => {
+        if (!retried) {
+          setTimeout(() => this.send(payload, true), 1000)
+          return
+        }
+        this.status = res && res.code === 1006 ? 'Sem conexão' : 'Falha ' + (res && res.code)
+      }
+    })
+  }
+}
+</script>
+
+<style>
+/* Mi Band 10 (212x520 pill). Fixed-height page, native list fills it, empty tail row so the
+   last item scrolls clear of the rounded bottom. */
+.page {
+  width: 212px;
+  height: 520px;
+  flex-direction: column;
+  padding: 30px 4px 0 4px;
+  background-color: #000000;
+}
+.list {
+  flex: 1;
+  width: 204px;
+}
+.tail {
+  width: 204px;
+  height: 60px;
+}
+
+/* Today */
+.header {
+  width: 204px;
+  height: 264px;
+  flex-direction: column;
+  align-items: center;
+}
+.eyebrow {
+  font-size: 24px;
+  color: #ffb020;
+  font-weight: bold;
+}
+.ring {
+  width: 168px;
+  height: 168px;
+  margin-top: 10px;
+}
+.ring-arc {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 168px;
+  height: 168px;
+  start-angle: 0deg;
+  total-angle: 360deg;
+  stroke-width: 14px;
+  color: #30d158;
+  layer-color: #2c2c2e;
+}
+.ring-center {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 168px;
+  height: 168px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+.count {
+  font-size: 56px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.count-label {
+  font-size: 20px;
+  color: #aeaeb2;
+}
+.status {
+  font-size: 20px;
+  color: #ffb020;
+  margin-top: 8px;
+}
+.row {
+  width: 204px;
+  height: 104px;
+  flex-direction: row;
+  align-items: center;
+  padding: 0 14px;
+  margin-bottom: 8px;
+  border-radius: 28px;
+  background-color: #2c2c2e;
+}
+.row-icon {
+  width: 40px;
+  height: 40px;
+  margin-right: 12px;
+}
+.row-text {
+  flex: 1;
+  flex-direction: column;
+}
+.row-name {
+  font-size: 24px;
+  color: #ffffff;
+  font-weight: bold;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.row-sub {
+  font-size: 20px;
+  lines: 1;
+}
+.taken {
+  color: #30d158;
+}
+.pending {
+  color: #ffb020;
+}
+.skipped {
+  color: #8e8e93;
+}
+.upcoming {
+  color: #8e8e93;
+}
+.footer-item {
+  width: 204px;
+  height: 44px;
+  justify-content: center;
+  align-items: center;
+}
+.footer {
+  font-size: 18px;
+  color: #636366;
+}
+
+/* Reminder */
+.due {
+  width: 204px;
+  height: 330px;
+  flex-direction: column;
+  align-items: center;
+}
+.due-icon {
+  width: 96px;
+  height: 96px;
+}
+.due-time {
+  font-size: 30px;
+  color: #ffb020;
+  font-weight: bold;
+  margin-top: 6px;
+}
+.due-name {
+  font-size: 36px;
+  color: #ffffff;
+  font-weight: bold;
+  text-align: center;
+  lines: 3;
+  margin-top: 8px;
+}
+.due-more {
+  font-size: 20px;
+  color: #8e8e93;
+  margin-top: 6px;
+}
+.btn {
+  width: 204px;
+  justify-content: center;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.primary {
+  height: 92px;
+  border-radius: 46px;
+  background-color: #30d158;
+}
+.secondary {
+  height: 76px;
+  border-radius: 38px;
+  background-color: #2c2c2e;
+}
+.btn-label {
+  font-size: 26px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.primary-label {
+  font-size: 32px;
+  color: #000000;
+}
+</style>
